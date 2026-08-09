@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>任務計時器</title>
+<style>
+  :root{
+    --bg:#070d18;
+    --primary:#29a9f5;
+    --primary-bright:#5ec4ff;
+    --primary-deep:#1183d0;
+    --primary-glow:rgba(41,169,245,.45);
+    --panel:rgba(255,255,255,.055);
+    --panel-hover:rgba(255,255,255,.10);
+    --stroke:rgba(255,255,255,.14);
+    --text:#eef4fb;
+    --muted:#8fa2ba;
+  }
+  *{box-sizing:border-box;}
+  html,body{
+    margin:0;
+    padding:0;
+    height:100%;
+    background:var(--bg);
+    overflow:hidden;
+    font-family:'SF Mono','Menlo','Consolas','DejaVu Sans Mono',monospace;
+    color:var(--text);
+  }
+  #sky{
+    position:fixed;
+    inset:0;
+    width:100%;
+    height:100%;
+    display:block;
+    z-index:0;
+  }
+  .stage{
+    position:relative;
+    z-index:1;
+    height:100vh;
+    width:100%;
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    gap:2rem;
+    padding:1.5rem;
+  }
+  .status{
+    letter-spacing:.45em;
+    font-size:.72rem;
+    color:var(--muted);
+    text-transform:uppercase;
+    padding-left:.45em; /* 補回 letter-spacing 造成的右偏 */
+    transition:color .3s ease;
+  }
+  .status.running{color:var(--primary-bright);}
+  .status.paused{color:#ffcf6b;}
+  .status.done{color:#7fe3a3;}
+  .clock{
+    font-size:clamp(3.4rem, 13vw, 8rem);
+    font-weight:600;
+    line-height:1;
+    letter-spacing:.06em;
+    font-variant-numeric:tabular-nums;
+    text-align:center;
+    text-shadow:0 0 60px rgba(120,190,255,.35);
+    user-select:none;
+  }
+  .track-wrap{
+    width:min(580px, 84vw);
+    display:flex;
+    flex-direction:column;
+    gap:1rem;
+  }
+  .track{
+    position:relative;
+    width:100%;
+    height:2px;
+    border-radius:2px;
+    background:rgba(255,255,255,.18);
+  }
+  .track-fill{
+    position:absolute;
+    left:0;
+    top:0;
+    height:100%;
+    width:0%;
+    border-radius:2px;
+    background:linear-gradient(90deg, var(--primary-deep), var(--primary-bright));
+    box-shadow:0 0 12px var(--primary-glow);
+    transition:width .3s linear;
+  }
+  .rocket{
+    position:absolute;
+    top:50%;
+    left:0%;
+    width:26px;
+    height:26px;
+    transform:translate(-50%,-50%) rotate(90deg);
+    transition:left .3s linear;
+    color:var(--primary-bright);
+    filter:drop-shadow(0 0 8px var(--primary-glow));
+  }
+  .rocket svg{width:100%;height:100%;display:block;}
+  .track-labels{
+    display:flex;
+    justify-content:space-between;
+    font-size:.7rem;
+    letter-spacing:.22em;
+    color:var(--muted);
+  }
+  .controls{
+    display:flex;
+    gap:1rem;
+    flex-wrap:wrap;
+    justify-content:center;
+  }
+  button{
+    font-family:inherit;
+    font-size:.9rem;
+    letter-spacing:.22em;
+    padding:.95rem 2rem;
+    border-radius:999px;
+    border:1px solid var(--stroke);
+    background:var(--panel);
+    color:var(--muted);
+    cursor:pointer;
+    backdrop-filter:blur(6px);
+    -webkit-backdrop-filter:blur(6px);
+    transition:background .2s ease, color .2s ease, border-color .2s ease, transform .08s ease;
+  }
+  button:hover{
+    background:var(--panel-hover);
+    color:var(--text);
+  }
+  button:active{transform:scale(.96);}
+  button:disabled{opacity:.4;cursor:not-allowed;}
+  button:disabled:hover{background:var(--panel);color:var(--muted);}
+  #launchBtn{
+    background:linear-gradient(180deg, var(--primary-bright), var(--primary));
+    color:#04121f;
+    font-weight:700;
+    border:1px solid rgba(150,215,255,.55);
+    box-shadow:0 6px 28px var(--primary-glow);
+  }
+  #launchBtn:hover{filter:brightness(1.08);}
+  #launchBtn:disabled{
+    background:var(--panel);
+    color:var(--muted);
+    font-weight:400;
+    border:1px solid var(--stroke);
+    box-shadow:none;
+    opacity:.45;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="sky"></canvas>
+
+<div class="stage">
+  <div class="status" id="status">待命中</div>
+  <div class="clock" id="clock">25:00</div>
+
+  <div class="track-wrap">
+    <div class="track">
+      <div class="track-fill" id="trackFill"></div>
+      <div class="rocket" id="rocket">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+             stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 2.2c2.5 2.5 3.8 5.8 3.8 9.3 0 2.5-.6 4.6-1.3 6.1H9.5c-.7-1.5-1.3-3.6-1.3-6.1 0-3.5 1.3-6.8 3.8-9.3z"/>
+          <circle cx="12" cy="9.8" r="1.9"/>
+          <path d="M8.9 13.6c-1.8.6-3 1.9-3.5 4 2-.1 3.5-.8 4.4-2.1"/>
+          <path d="M15.1 13.6c1.8.6 3 1.9 3.5 4-2-.1-3.5-.8-4.4-2.1"/>
+          <path d="M10.4 19.1h3.2l-1.1 2.7c-.2.5-.8.5-1 0l-1.1-2.7z"/>
+        </svg>
+      </div>
+    </div>
+    <div class="track-labels"><span>啟程</span><span>抵達</span></div>
+  </div>
+
+  <div class="controls">
+    <button id="launchBtn">發射</button>
+    <button id="standbyBtn">待機</button>
+    <button id="returnBtn">返航</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ==================== 計時器 ==================== */
+  var TOTAL = 25 * 60;
+  var remaining = TOTAL;
+  var running = false;
+  var timerId = null;
+
+  var clockEl   = document.getElementById('clock');
+  var statusEl  = document.getElementById('status');
+  var fillEl    = document.getElementById('trackFill');
+  var rocketEl  = document.getElementById('rocket');
+  var launchBtn = document.getElementById('launchBtn');
+  var standbyBtn= document.getElementById('standbyBtn');
+  var returnBtn = document.getElementById('returnBtn');
+
+  function fmt(sec){
+    var m = Math.floor(sec/60), s = sec%60;
+    return (m<10?'0':'')+m+':'+(s<10?'0':'')+s;
+  }
+
+  function render(){
+    clockEl.textContent = fmt(remaining);
+    var pct = Math.max(0, Math.min(1, 1 - remaining/TOTAL)) * 100;
+    fillEl.style.width = pct + '%';
+    rocketEl.style.left = pct + '%';
+  }
+
+  function setStatus(text, cls){
+    statusEl.textContent = text;
+    statusEl.className = 'status' + (cls ? ' '+cls : '');
+  }
+
+  function stop(){
+    running = false;
+    if(timerId){ clearInterval(timerId); timerId = null; }
+  }
+
+  function tick(){
+    remaining -= 1;
+    if(remaining <= 0){
+      remaining = 0;
+      render();
+      stop();
+      setStatus('任務完成', 'done');
+      return;
+    }
+    render();
+  }
+
+  function launch(){
+    if(running || remaining <= 0) return;
+    running = true;
+    setStatus('飛行中', 'running');
+    timerId = setInterval(tick, 1000);
+  }
+
+  function standby(){
+    if(!running) return;
+    stop();
+    setStatus('已暫停', 'paused');
+  }
+
+  function returnHome(){
+    stop();
+    remaining = TOTAL;
+    render();
+    setStatus('待命中');
+  }
+
+  launchBtn.addEventListener('click', launch);
+  standbyBtn.addEventListener('click', standby);
+  returnBtn.addEventListener('click', returnHome);
+  render();
+
+  /* ==================== 星球背景 ==================== */
+  var canvas = document.getElementById('sky');
+  var ctx = canvas.getContext('2d');
+  var DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+
+  /* 固定亂數種子：星星座標只算一次並存成相對座標，任何重繪都完全一致 */
+  function mulberry32(seed){
+    return function(){
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  var rand = mulberry32(20260809);
+  var stars = [];
+  for(var i=0;i<420;i++){
+    var big = rand() < 0.06;
+    stars.push({
+      x: rand(),
+      y: rand(),
+      r: big ? (rand()*1.1 + 1.1) : (rand()*0.75 + 0.35),
+      a: big ? (rand()*0.25 + 0.72) : (rand()*0.5 + 0.28)
+    });
+  }
+
+  /* 經緯取樣表：緯度沿用比例、經度取整圈。
+     經度的 cos/sin 只算一次，自轉時用和角公式推進，不必每格重算三角函數 */
+  var LAT_STEPS = 54;
+  var LON_STEPS = 320;
+  var cosLam = new Float64Array(LON_STEPS);
+  var sinLam = new Float64Array(LON_STEPS);
+  for(var lo=0; lo<LON_STEPS; lo++){
+    var lam = lo / LON_STEPS * Math.PI * 2;
+    cosLam[lo] = Math.cos(lam);
+    sinLam[lo] = Math.sin(lam);
+  }
+
+  var SPIN_RATE = 0.035;   /* 弧度／秒，約 3 分鐘轉一圈 */
+
+  /* 光源：左上前方。固定在世界座標，所以星球轉、明暗面不跟著轉 */
+  var Lx=-0.86, Ly=0.34, Lz=0.38;
+  var Ll = Math.sqrt(Lx*Lx+Ly*Ly+Lz*Lz);
+  Lx/=Ll; Ly/=Ll; Lz/=Ll;
+
+  var LIT  = [178, 214, 242];   /* 受光面：冷白藍 */
+  var DARK = [10, 20, 38];      /* 背光面：深海軍藍 */
+  var RIM  = [214, 240, 255];   /* 邊緣光：大氣散射的冷白 */
+
+  /* 明暗×邊緣光的顏色查表。每格粒子只查表、不組字串，
+     同一級距的粒子併成一條路徑一次填色，避免每幀數千次 fillStyle 解析 */
+  var LIT_LEVELS = 32, RIM_LEVELS = 10;
+  var palCss  = new Array(LIT_LEVELS*RIM_LEVELS);
+  var palSize = new Float64Array(LIT_LEVELS*RIM_LEVELS);
+  var buckets = new Array(LIT_LEVELS*RIM_LEVELS);
+  for(var li=0; li<LIT_LEVELS; li++){
+    for(var ri=0; ri<RIM_LEVELS; ri++){
+      var lt = li/(LIT_LEVELS-1);
+      var rm = ri/(RIM_LEVELS-1);
+      var cr = DARK[0] + (LIT[0]-DARK[0])*lt;
+      var cg = DARK[1] + (LIT[1]-DARK[1])*lt;
+      var cb = DARK[2] + (LIT[2]-DARK[2])*lt;
+      cr += (RIM[0]-cr) * rm * 0.9;
+      cg += (RIM[1]-cg) * rm * 0.9;
+      cb += (RIM[2]-cb) * rm * 0.9;
+      var idx = li*RIM_LEVELS + ri;
+      palCss[idx]  = 'rgba(' + (cr|0) + ',' + (cg|0) + ',' + (cb|0) + ',' +
+                     Math.min(1, 0.10 + lt*0.62 + rm*0.5).toFixed(3) + ')';
+      palSize[idx] = 0.75 + lt*0.7 + rm*1.0;
+      buckets[idx] = [];
+    }
+  }
+
+  /* 靜態天空（底色＋星星＋大氣輝光）先畫進離屏畫布，每幀只貼一次圖。
+     星星因此是同一張點陣，逐幀完全不動 */
+  var sky = document.createElement('canvas');
+  var skyCtx = sky.getContext('2d');
+
+  /* 由 resize 算好、drawPlanet 直接取用的星球幾何 */
+  var W=0, H=0, R=0, cx=0, cy=0, thetaMax=0, maxNz=1;
+  var latSin = new Float64Array(LAT_STEPS+1);
+  var latCos = new Float64Array(LAT_STEPS+1);
+
+  function resize(){
+    W = window.innerWidth;
+    H = window.innerHeight;
+
+    canvas.width  = W * DPR;
+    canvas.height = H * DPR;
+    canvas.style.width  = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+
+    sky.width  = W * DPR;
+    sky.height = H * DPR;
+    skyCtx.setTransform(DPR,0,0,DPR,0,0);
+
+    /* ---- 星球幾何：只露出畫面下方一道弧 ---- */
+    var PEEK = Math.max(120, Math.min(H*0.30, 340));  /* 弧頂距畫面底部的高度 */
+    var half = W*0.62;                                 /* 弧線需橫跨的水平半寬 */
+    R  = (half*half + PEEK*PEEK) / (2*PEEK);           /* 反推球半徑 */
+    cx = W/2;
+    cy = H + R - PEEK;                                 /* 球心落在畫面下方 */
+    thetaMax = Math.acos(Math.max(-1, Math.min(1, (R-PEEK)/R)));
+    maxNz = Math.max(1e-4, Math.sin(thetaMax));
+
+    for(var la=0; la<=LAT_STEPS; la++){
+      var th = la/LAT_STEPS * thetaMax;
+      latSin[la] = Math.sin(th);
+      latCos[la] = Math.cos(th);
+    }
+
+    buildSky();
+    drawFrame();
+  }
+
+  /* 底色、星星、大氣輝光：只有尺寸改變時才重畫一次 */
+  function buildSky(){
+    skyCtx.clearRect(0,0,W,H);
+
+    var bg = skyCtx.createLinearGradient(0,0,0,H);
+    bg.addColorStop(0,   '#060b16');
+    bg.addColorStop(0.55,'#081120');
+    bg.addColorStop(1,   '#0a1526');
+    skyCtx.fillStyle = bg;
+    skyCtx.fillRect(0,0,W,H);
+
+    /* 星星：固定的相對座標，只隨畫布縮放 */
+    for(var i=0;i<stars.length;i++){
+      var s = stars[i];
+      skyCtx.beginPath();
+      skyCtx.fillStyle = 'rgba(226,238,255,' + s.a.toFixed(3) + ')';
+      skyCtx.arc(s.x*W, s.y*H, s.r, 0, Math.PI*2);
+      skyCtx.fill();
+    }
+
+    skyCtx.save();
+    skyCtx.globalCompositeOperation = 'lighter';
+
+    /* 地平線外緣的大氣輝光：用徑向漸層一次畫完 */
+    var ring = skyCtx.createRadialGradient(cx,cy,R*0.90, cx,cy,R*1.10);
+    ring.addColorStop(0.00,'rgba(90,170,235,0)');
+    ring.addColorStop(0.72,'rgba(90,175,238,0.05)');
+    ring.addColorStop(0.90,'rgba(150,210,255,0.30)');
+    ring.addColorStop(0.955,'rgba(214,240,255,0.42)');
+    ring.addColorStop(0.985,'rgba(120,190,245,0.16)');
+    ring.addColorStop(1.00,'rgba(60,130,210,0)');
+    skyCtx.fillStyle = ring;
+    skyCtx.fillRect(0,0,W,H);
+
+    /* 受光側（左上）在地平線上方的大範圍輝光 */
+    var bx = cx - R*Math.sin(thetaMax)*0.55;
+    var by = cy - R*Math.cos(thetaMax*0.55);
+    var bloom = skyCtx.createRadialGradient(bx,by,0, bx,by,Math.max(W,H)*0.55);
+    bloom.addColorStop(0,  'rgba(130,195,250,0.20)');
+    bloom.addColorStop(0.4,'rgba(80,150,225,0.07)');
+    bloom.addColorStop(1,  'rgba(40,90,170,0)');
+    skyCtx.fillStyle = bloom;
+    skyCtx.fillRect(0,0,W,H);
+    skyCtx.restore();
+  }
+
+  /* 自轉：繞世界座標的垂直軸轉，所以每一列粒子沿著同一條水平線滑動，
+     地平線平行的排列不會變形，只有粒子在動 */
+  function drawPlanet(spin){
+    var cs = Math.cos(spin), ss = Math.sin(spin);
+    var i, n;
+
+    for(i=0, n=buckets.length; i<n; i++) buckets[i].length = 0;
+
+    for(var lo=0; lo<LON_STEPS; lo++){
+      /* 和角公式推進經度，省掉每格的三角函數 */
+      var cl = cosLam[lo]*cs - sinLam[lo]*ss;
+      var sl = sinLam[lo]*cs + cosLam[lo]*ss;
+      if(sl < 0) continue;                 /* 背對鏡頭的半球不畫 */
+
+      /* 極點在每條經線上都是同一點，只在第一條經線畫一次，避免重疊變亮 */
+      for(var la=(lo===0?0:1); la<=LAT_STEPS; la++){
+        var sinT = latSin[la];
+        var nx = sinT * cl;
+        var ny = latCos[la];
+        var nz = sinT * sl;
+
+        var sx = cx + R*nx;
+        if(sx < -6 || sx > W+6) continue;
+        var sy = cy - R*ny;
+        if(sy < -6 || sy > H+6) continue;
+
+        /* 明暗：法向量與固定光源的夾角 */
+        var diff = nx*Lx + ny*Ly + nz*Lz;
+        if(diff < 0) diff = 0;
+        var lit = 0.05 + 0.95 * Math.pow(diff, 0.8);
+
+        /* 邊緣光：正交投影下 nz→0 即為輪廓，越靠近輪廓越亮 */
+        var rim = 1 - nz/maxNz;
+        rim = rim <= 0 ? 0 : rim*rim*rim;
+        rim *= (0.30 + 0.70 * diff);       /* 背面只留一絲冷光 */
+
+        var li = (lit * (LIT_LEVELS-1) + 0.5) | 0;
+        var ri = (rim * (RIM_LEVELS-1) + 0.5) | 0;
+        if(li > LIT_LEVELS-1) li = LIT_LEVELS-1;
+        if(ri > RIM_LEVELS-1) ri = RIM_LEVELS-1;
+
+        var b = buckets[li*RIM_LEVELS + ri];
+        b.push(sx, sy);
+      }
+    }
+
+    /* 同色階的粒子併成一條路徑，一次填色 */
+    for(i=0, n=buckets.length; i<n; i++){
+      var pts = buckets[i];
+      if(!pts.length) continue;
+      var rad = palSize[i];
+      ctx.fillStyle = palCss[i];
+      ctx.beginPath();
+      for(var k=0; k<pts.length; k+=2){
+        var px = pts[k], py = pts[k+1];
+        ctx.moveTo(px + rad, py);
+        ctx.arc(px, py, rad, 0, Math.PI*2);
+      }
+      ctx.fill();
+    }
+  }
+
+  var spinAngle = 0;
+
+  function drawFrame(){
+    ctx.clearRect(0,0,W,H);
+    ctx.drawImage(sky, 0, 0, W, H);
+    drawPlanet(spinAngle);
+  }
+
+  /* 尺寸或可見性改變都重畫。星星是同一張離屏點陣，逐幀完全不動 */
+  var pending = null;
+  function scheduleResize(){
+    if(pending) return;
+    pending = requestAnimationFrame(function(){ pending = null; resize(); });
+  }
+  window.addEventListener('resize', scheduleResize);
+  window.addEventListener('load', scheduleResize);
+  window.addEventListener('pageshow', scheduleResize);
+  document.addEventListener('visibilitychange', function(){
+    if(!document.hidden){ last = 0; scheduleResize(); }
+  });
+  if(window.ResizeObserver){
+    new ResizeObserver(scheduleResize).observe(document.documentElement);
+  }
+
+  resize();
+
+  /* 尊重系統的「減少動態效果」設定：關掉自轉，只畫一張靜態圖 */
+  var reduceMotion = window.matchMedia &&
+                     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  var last = 0;
+  function loop(now){
+    requestAnimationFrame(loop);
+    if(document.hidden) return;
+    if(last){
+      var dt = (now - last) / 1000;
+      if(dt > 0.25) dt = 0.25;            /* 分頁回來時不要一次跳一大段 */
+      spinAngle = (spinAngle + dt*SPIN_RATE) % (Math.PI*2);
+    }
+    last = now;
+    drawFrame();
+  }
+  if(!reduceMotion) requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Claude Code 本機設定（含本機路徑與權限偏好，不要公開）
+.claude/
+
+# macOS
+.DS_Store
+
+# 金鑰／環境變數（目前沒有，先擋起來避免日後誤上傳）
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
