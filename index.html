@@ -210,11 +210,22 @@
 (function(){
   "use strict";
 
+  /* 尊重系統的「減少動態效果」設定：關掉自轉與震動 */
+  var reduceMotion = !!(window.matchMedia &&
+                        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
   /* ==================== 計時器 ==================== */
   var TOTAL = 25 * 60;
   var remaining = TOTAL;
   var running = false;
   var timerId = null;
+
+  /* 剩 5 分鐘進入危險狀態：0 = 安全，1 = 歸零 */
+  var DANGER_FROM = 5 * 60;
+  function dangerLevel(){
+    if(remaining >= DANGER_FROM) return 0;
+    return (DANGER_FROM - remaining) / DANGER_FROM;
+  }
 
   var clockEl   = document.getElementById('clock');
   var statusEl  = document.getElementById('status');
@@ -229,11 +240,31 @@
     return (m<10?'0':'')+m+':'+(s<10?'0':'')+s;
   }
 
+  /* 倒數字色：越接近歸零越紅，光暈也跟著轉紅並加強 */
+  function paintClock(d){
+    if(d <= 0){
+      clockEl.style.color = '';
+      clockEl.style.textShadow = '';
+      return;
+    }
+    var e = Math.pow(d, 0.7);                  /* 前段變化慢一點，後段才明顯 */
+    clockEl.style.color = 'rgb(' +
+      ((238 + (255-238)*e) | 0) + ',' +
+      ((244 + ( 61-244)*e) | 0) + ',' +
+      ((251 + ( 48-251)*e) | 0) + ')';
+    clockEl.style.textShadow = '0 0 ' + ((60 + 50*e) | 0) + 'px rgba(255,' +
+      ((120*(1-e)) | 0) + ',60,' + (0.35 + 0.45*e).toFixed(2) + ')';
+  }
+
   function render(){
     clockEl.textContent = fmt(remaining);
     var pct = Math.max(0, Math.min(1, 1 - remaining/TOTAL)) * 100;
     fillEl.style.width = pct + '%';
     rocketEl.style.left = pct + '%';
+
+    paintClock(dangerLevel());
+    /* 關閉動態時沒有逐幀迴圈，靠這裡讓星球的解體隨秒數推進 */
+    if(reduceMotion && W) drawFrame();
   }
 
   function setStatus(text, cls){
@@ -372,6 +403,20 @@
 
   var SPIN_RATE = 0.035;   /* 弧度／秒，約 3 分鐘轉一圈 */
 
+  /* 解體用的每顆粒子固定亂數：飛散方向、飛散量、以及各自脫離的時間點。
+     同樣來自固定種子，所以每次重繪解體樣貌一致，不會閃爍 */
+  var PCOUNT = (LAT_STEPS+1) * LON_STEPS;
+  var scatDX = new Float32Array(PCOUNT);
+  var scatDY = new Float32Array(PCOUNT);
+  var scatT  = new Float32Array(PCOUNT);
+  for(var pi=0; pi<PCOUNT; pi++){
+    var ang = rand() * Math.PI * 2;
+    var mag = 0.25 + rand()*rand()*1.6;   /* 多數飛一點點，少數飛很遠 */
+    scatDX[pi] = Math.cos(ang) * mag;
+    scatDY[pi] = Math.sin(ang) * mag;
+    scatT[pi]  = rand() * 0.78;           /* 錯開瓦解時間，讓星球逐塊崩解 */
+  }
+
   /* 光源：左上前方。固定在世界座標，所以星球轉、明暗面不跟著轉 */
   var Lx=-0.86, Ly=0.34, Lz=0.38;
   var Ll = Math.sqrt(Lx*Lx+Ly*Ly+Lz*Lz);
@@ -405,10 +450,13 @@
     }
   }
 
-  /* 靜態天空（底色＋星星＋大氣輝光）先畫進離屏畫布，每幀只貼一次圖。
-     星星因此是同一張點陣，逐幀完全不動 */
-  var sky = document.createElement('canvas');
-  var skyCtx = sky.getContext('2d');
+  /* 靜態天空拆成兩層離屏畫布，每幀各貼一次圖：
+     base = 底色＋星星（永遠不變，星星因此逐幀完全不動）
+     glow = 大氣輝光（星球解體時要跟著淡出，所以要能單獨調透明度） */
+  var skyBase = document.createElement('canvas');
+  var baseCtx = skyBase.getContext('2d');
+  var skyGlow = document.createElement('canvas');
+  var glowCtx = skyGlow.getContext('2d');
 
   /* 由 resize 算好、drawPlanet 直接取用的星球幾何 */
   var W=0, H=0, R=0, cx=0, cy=0, thetaMax=0, maxNz=1;
@@ -425,9 +473,13 @@
     canvas.style.height = H + 'px';
     ctx.setTransform(DPR,0,0,DPR,0,0);
 
-    sky.width  = W * DPR;
-    sky.height = H * DPR;
-    skyCtx.setTransform(DPR,0,0,DPR,0,0);
+    skyBase.width  = W * DPR;
+    skyBase.height = H * DPR;
+    baseCtx.setTransform(DPR,0,0,DPR,0,0);
+
+    skyGlow.width  = W * DPR;
+    skyGlow.height = H * DPR;
+    glowCtx.setTransform(DPR,0,0,DPR,0,0);
 
     /* ---- 星球幾何：只露出畫面下方一道弧 ---- */
     var PEEK = Math.max(120, Math.min(H*0.30, 340));  /* 弧頂距畫面底部的高度 */
@@ -448,57 +500,59 @@
     drawFrame();
   }
 
-  /* 底色、星星、大氣輝光：只有尺寸改變時才重畫一次 */
+  /* 兩層天空只有尺寸改變時才重畫一次 */
   function buildSky(){
-    skyCtx.clearRect(0,0,W,H);
+    baseCtx.clearRect(0,0,W,H);
 
-    var bg = skyCtx.createLinearGradient(0,0,0,H);
+    var bg = baseCtx.createLinearGradient(0,0,0,H);
     bg.addColorStop(0,   '#060b16');
     bg.addColorStop(0.55,'#081120');
     bg.addColorStop(1,   '#0a1526');
-    skyCtx.fillStyle = bg;
-    skyCtx.fillRect(0,0,W,H);
+    baseCtx.fillStyle = bg;
+    baseCtx.fillRect(0,0,W,H);
 
     /* 星星：固定的相對座標，只隨畫布縮放 */
     for(var i=0;i<stars.length;i++){
       var s = stars[i];
-      skyCtx.beginPath();
-      skyCtx.fillStyle = 'rgba(226,238,255,' + s.a.toFixed(3) + ')';
-      skyCtx.arc(s.x*W, s.y*H, s.r, 0, Math.PI*2);
-      skyCtx.fill();
+      baseCtx.beginPath();
+      baseCtx.fillStyle = 'rgba(226,238,255,' + s.a.toFixed(3) + ')';
+      baseCtx.arc(s.x*W, s.y*H, s.r, 0, Math.PI*2);
+      baseCtx.fill();
     }
 
-    skyCtx.save();
-    skyCtx.globalCompositeOperation = 'lighter';
+    /* 輝光層畫在透明背景上，貼回主畫布時才用 lighter 疊加 */
+    glowCtx.clearRect(0,0,W,H);
 
     /* 地平線外緣的大氣輝光：用徑向漸層一次畫完 */
-    var ring = skyCtx.createRadialGradient(cx,cy,R*0.90, cx,cy,R*1.10);
+    var ring = glowCtx.createRadialGradient(cx,cy,R*0.90, cx,cy,R*1.10);
     ring.addColorStop(0.00,'rgba(90,170,235,0)');
     ring.addColorStop(0.72,'rgba(90,175,238,0.05)');
     ring.addColorStop(0.90,'rgba(150,210,255,0.30)');
     ring.addColorStop(0.955,'rgba(214,240,255,0.42)');
     ring.addColorStop(0.985,'rgba(120,190,245,0.16)');
     ring.addColorStop(1.00,'rgba(60,130,210,0)');
-    skyCtx.fillStyle = ring;
-    skyCtx.fillRect(0,0,W,H);
+    glowCtx.fillStyle = ring;
+    glowCtx.fillRect(0,0,W,H);
 
     /* 受光側（左上）在地平線上方的大範圍輝光 */
     var bx = cx - R*Math.sin(thetaMax)*0.55;
     var by = cy - R*Math.cos(thetaMax*0.55);
-    var bloom = skyCtx.createRadialGradient(bx,by,0, bx,by,Math.max(W,H)*0.55);
+    var bloom = glowCtx.createRadialGradient(bx,by,0, bx,by,Math.max(W,H)*0.55);
     bloom.addColorStop(0,  'rgba(130,195,250,0.20)');
     bloom.addColorStop(0.4,'rgba(80,150,225,0.07)');
     bloom.addColorStop(1,  'rgba(40,90,170,0)');
-    skyCtx.fillStyle = bloom;
-    skyCtx.fillRect(0,0,W,H);
-    skyCtx.restore();
+    glowCtx.fillStyle = bloom;
+    glowCtx.fillRect(0,0,W,H);
   }
 
   /* 自轉：繞世界座標的垂直軸轉，所以每一列粒子沿著同一條水平線滑動，
      地平線平行的排列不會變形，只有粒子在動 */
-  function drawPlanet(spin){
+  function drawPlanet(spin, danger){
     var cs = Math.cos(spin), ss = Math.sin(spin);
     var i, n;
+    var breaking = danger > 0;
+    var fling = R * 0.42;      /* 沿著球面外法線推開的距離 */
+    var drift = 190;           /* 各自亂數方向的飄散距離 */
 
     for(i=0, n=buckets.length; i<n; i++) buckets[i].length = 0;
 
@@ -516,8 +570,25 @@
         var nz = sinT * sl;
 
         var sx = cx + R*nx;
-        if(sx < -6 || sx > W+6) continue;
         var sy = cy - R*ny;
+
+        if(breaking){
+          /* 每顆粒子有自己的脫離門檻，時間到才開始飛散 */
+          var idx = la*LON_STEPS + lo;
+          var th  = scatT[idx];
+          /* 固定的飛散速度（不隨門檻正規化），所以歸零時晚脫離的碎片
+             還在半空中，留下一片擴散的殘骸而不是整顆憑空消失 */
+          var t   = (danger - th) * 2.0;
+          if(t >= 1) continue;               /* 已經飛散殆盡，不再畫 */
+          if(t > 0){
+            var k = t*t;                     /* 加速度感：一開始慢，後來爆開 */
+            /* (nx, -ny) 是螢幕上由球心往外的方向，所以碎片是往外炸開 */
+            sx += nx * fling * k + scatDX[idx] * drift * k;
+            sy += -ny * fling * k + scatDY[idx] * drift * k;
+          }
+        }
+
+        if(sx < -6 || sx > W+6) continue;
         if(sy < -6 || sy > H+6) continue;
 
         /* 明暗：法向量與固定光源的夾角 */
@@ -559,9 +630,21 @@
   var spinAngle = 0;
 
   function drawFrame(){
+    var d = dangerLevel();
+
     ctx.clearRect(0,0,W,H);
-    ctx.drawImage(sky, 0, 0, W, H);
-    drawPlanet(spinAngle);
+    ctx.drawImage(skyBase, 0, 0, W, H);
+
+    /* 大氣輝光疊加，星球解體時一起淡出 */
+    if(d < 1){
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 1 - d*0.9;
+      ctx.drawImage(skyGlow, 0, 0, W, H);
+      ctx.restore();
+    }
+
+    drawPlanet(spinAngle, d);
   }
 
   /* 尺寸或可見性改變都重畫。星星是同一張離屏點陣，逐幀完全不動 */
@@ -581,10 +664,23 @@
   }
 
   resize();
+  paintClock(dangerLevel());
 
-  /* 尊重系統的「減少動態效果」設定：關掉自轉，只畫一張靜態圖 */
-  var reduceMotion = window.matchMedia &&
-                     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /* 倒數字的震動：幅度隨危險程度上升。用兩個不同頻率的正弦加一點雜訊，
+     比純亂數更像持續震動而不是抖動 */
+  var shaking = false;
+  function shakeClock(d, now){
+    var amp = d*d * 7;
+    if(amp < 0.05){
+      if(shaking){ clockEl.style.transform = ''; shaking = false; }
+      return;
+    }
+    var t = now / 1000;
+    var dx = (Math.sin(t*47.0) + Math.sin(t*31.7)*0.6 + (Math.random()-0.5)*0.9) * amp * 0.5;
+    var dy = (Math.cos(t*41.3) + Math.sin(t*57.1)*0.5 + (Math.random()-0.5)*0.9) * amp * 0.4;
+    clockEl.style.transform = 'translate(' + dx.toFixed(2) + 'px,' + dy.toFixed(2) + 'px)';
+    shaking = true;
+  }
 
   var last = 0;
   function loop(now){
@@ -596,6 +692,7 @@
       spinAngle = (spinAngle + dt*SPIN_RATE) % (Math.PI*2);
     }
     last = now;
+    shakeClock(dangerLevel(), now);
     drawFrame();
   }
   if(!reduceMotion) requestAnimationFrame(loop);
