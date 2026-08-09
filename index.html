@@ -68,6 +68,20 @@
     text-shadow:0 0 60px rgba(120,190,255,.35);
     user-select:none;
   }
+  .readout{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    gap:.9rem;
+  }
+  .sun{
+    font-size:.78rem;
+    letter-spacing:.18em;
+    color:var(--muted);
+    min-height:1.2em;      /* 先占好高度，資料回來時不會把版面往下推 */
+    transition:color .3s ease;
+  }
+  .sun.offline{color:rgba(143,162,186,.55);}
   .track-wrap{
     width:min(580px, 84vw);
     display:flex;
@@ -162,7 +176,11 @@
 
 <div class="stage">
   <div class="status" id="status">待命中</div>
-  <div class="clock" id="clock">25:00</div>
+
+  <div class="readout">
+    <div class="clock" id="clock">25:00</div>
+    <div class="sun" id="sun">查詢中</div>
+  </div>
 
   <div class="track-wrap">
     <div class="track">
@@ -264,6 +282,54 @@
   standbyBtn.addEventListener('click', standby);
   returnBtn.addEventListener('click', returnHome);
   render();
+
+  /* ==================== 今日日出日落（台北） ==================== */
+  (function(){
+    var sunEl = document.getElementById('sun');
+    var API = 'https://api.open-meteo.com/v1/forecast' +
+              '?latitude=25.03&longitude=121.56' +
+              '&daily=sunrise,sunset&timezone=Asia/Taipei&forecast_days=1';
+
+    function offline(){
+      sunEl.textContent = '離線';
+      sunEl.classList.add('offline');
+    }
+
+    /* 回傳如 "2026-08-09T05:25"。因為請求已帶 timezone=Asia/Taipei，
+       這就是台北當地時間，直接取字串即可。
+       不能丟給 new Date() —— 那會被當成瀏覽器所在時區再偏移一次，
+       在非台灣時區的機器上會顯示錯誤時間。 */
+    function hhmm(iso){
+      if(typeof iso !== 'string') return null;
+      var m = /T(\d{2}:\d{2})/.exec(iso);
+      return m ? m[1] : null;
+    }
+
+    if(typeof fetch !== 'function'){ offline(); return; }
+
+    /* 網路卡住時不要讓那行永遠停在「查詢中」 */
+    var ctrl  = (typeof AbortController === 'function') ? new AbortController() : null;
+    var timer = setTimeout(function(){ if(ctrl) ctrl.abort(); }, 8000);
+
+    fetch(API, ctrl ? { signal: ctrl.signal } : undefined)
+      .then(function(res){
+        if(!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function(data){
+        var d = data && data.daily;
+        var rise = d && d.sunrise && hhmm(d.sunrise[0]);
+        var set  = d && d.sunset  && hhmm(d.sunset[0]);
+        if(!rise || !set) throw new Error('回傳格式不符預期');
+        sunEl.textContent = '日出 ' + rise + ' ／ 日落 ' + set;
+        sunEl.classList.remove('offline');
+      })
+      .catch(function(){
+        /* 連不上、逾時、非 200、格式怪異都走這裡，頁面其他部分不受影響 */
+        offline();
+      })
+      .then(function(){ clearTimeout(timer); });
+  })();
 
   /* ==================== 星球背景 ==================== */
   var canvas = document.getElementById('sky');
